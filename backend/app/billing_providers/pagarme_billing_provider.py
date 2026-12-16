@@ -17,8 +17,12 @@ Design notes:
   checkout (POST /paymentlinks with type "subscription" + the mirrored
   plan id): the customer enters the card on Pagar.me's page, raw card
   data never touches PayFlow, and Pagar.me creates the subscription
-  when the checkout completes (its subscription.created / charge.paid
-  webhooks then reconcile the local record).
+  when the checkout completes. The link is stamped with a correlation
+  order_code (payflow-sub-org-<organization_id>-<plan_code>); the
+  subscription.created / charge.paid webhooks carry that correlation
+  back (order_code and/or metadata) and SaaSBillingService adopts the
+  provider subscription id into the local record, which was created at
+  checkout time with provider_subscription_id NULL.
 - Pagar.me cannot un-cancel a subscription: reactivation creates a fresh
   subscription for the same organization/plan (cancel-and-recreate),
   reusing the customer data and payment method of the original one.
@@ -26,6 +30,7 @@ Design notes:
 Security:
 - Never logs the secret key; webhook payloads are sanitized before storage.
 """
+import re
 from datetime import datetime, timezone
 from typing import Any, Dict, Optional
 
@@ -46,6 +51,71 @@ _PAGARME_SUBSCRIPTION_STATUS_MAP = {
     "expired": "expired",
     "deleted": "cancelled",
 }
+
+
+# Correlation code stamped on hosted-checkout payment links. Everything
+# the link produces (order, subscription, charges) can be traced back to
+# the local organization + plan through this code.
+_CHECKOUT_ORDER_CODE_RE = re.compile(r"^payflow-sub-org-(\d+)-([a-z]+)$")
+
+
+def checkout_order_code(organization_id: int, plan_code: str) -> str:
+    """Correlation code for a hosted-checkout subscription link."""
+    return f"payflow-sub-org-{organization_id}-{plan_code}"
+
+
+def _correlation_from_order_code(code: Any) -> Dict[str, Any]:
+    """Parse a checkout order_code back into {organization_id, plan_code}."""
+    if not isinstance(code, str):
+        return {}
+    match = _CHECKOUT_ORDER_CODE_RE.match(code.strip())
+    if not match:
+        return {}
+    return {
+        "organization_id": int(match.group(1)),
+        "plan_code": match.group(2),
+        "order_code": code,
+    }
+
+
+def _extract_correlation(data: Dict[str, Any]) -> Dict[str, Any]:
+    """Extract checkout correlation from a webhook's data object.
+
+    Sources, in order: the order_code stamped on the payment link
+    (carried on the data object itself, on a nested order, or on a
+    nested subscription) and the metadata dictionaries Pagar.me echoes
+    back (organization_id / payflow_plan_code).
+    """
+    correlation: Dict[str, Any] = {}
+    sources = [data]
+    for key in ("subscription", "order"):
+        nested = data.get(key)
+        if isinstance(nested, dict):
+            sources.append(nested)
+
+    for source in sources:
+        for field in ("order_code", "code"):
+            parsed = _correlation_from_order_code(source.get(field))
+            if parsed:
+                correlation.update(parsed)
+                break
+        if correlation:
+            break
+
+    for source in sources:
+        metadata = source.get("metadata")
+        if not isinstance(metadata, dict):
+            continue
+        org_id = metadata.get("organization_id")
+        if org_id is not None and "organization_id" not in correlation:
+            try:
+                correlation["organization_id"] = int(org_id)
+            except (TypeError, ValueError):
+                pass
+        plan_code = metadata.get("payflow_plan_code")
+        if plan_code and "plan_code" not in correlation:
+            correlation["plan_code"] = str(plan_code)
+    return correlation
 
 
 def _to_cents(value: Any) -> int:
@@ -240,7 +310,7 @@ class PagarMeBillingProvider(BaseBillingProvider):
             "payment_settings": {"accepted_payment_methods": ["credit_card"]},
             "cart_settings": {"recurrences": [{"plan_id": plan_id}]},
             # Correlation id stamped on everything the link produces.
-            "order_code": f"payflow-sub-org-{organization_id}-{plan_code}",
+            "order_code": checkout_order_code(organization_id, plan_code),
         }
         try:
             link = await self._client.create_payment_link(body)
@@ -264,6 +334,7 @@ class PagarMeBillingProvider(BaseBillingProvider):
             "payment_method": "credit_card",
             "checkout_url": checkout_url,
             "payment_link_id": link_id,
+            "order_code": checkout_order_code(organization_id, plan_code),
             "current_period_start": now,
             "current_period_end": None,
             "trial_ends_at": None,
@@ -361,6 +432,11 @@ class PagarMeBillingProvider(BaseBillingProvider):
             status = _PAGARME_SUBSCRIPTION_STATUS_MAP.get(str(provider_status).lower())
 
         cycle = data.get("current_cycle") or {}
+        if not cycle:
+            subscription_obj = data.get("subscription")
+            if isinstance(subscription_obj, dict):
+                cycle = subscription_obj.get("current_cycle") or {}
+        correlation = _extract_correlation(data)
         return {
             "event_type": event_type or "unknown",
             "provider_subscription_id": subscription_id,
@@ -368,6 +444,12 @@ class PagarMeBillingProvider(BaseBillingProvider):
             "status": status,
             "current_period_start": cycle.get("start_at"),
             "current_period_end": cycle.get("end_at"),
+            # Checkout correlation (order_code / metadata), used by the
+            # service to adopt ids of subscriptions created by the
+            # hosted checkout. None/absent for API-created subscriptions.
+            "organization_id": correlation.get("organization_id"),
+            "plan_code": correlation.get("plan_code"),
+            "order_code": correlation.get("order_code"),
             "raw_data": _sanitize_webhook_payload(payload),
         }
 

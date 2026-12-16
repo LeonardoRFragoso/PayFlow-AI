@@ -419,6 +419,17 @@ class SaaSBillingService:
 
         Idempotent: a webhook whose provider event id was already recorded
         is acknowledged without re-applying state transitions.
+
+        Adoption: subscriptions created by the Pagar.me hosted checkout
+        only exist provider-side once the customer completes the
+        checkout, so their subscription.created webhook references an
+        id the local record (created at checkout time with
+        provider_subscription_id NULL) does not know yet. When the
+        direct lookup misses, the checkout correlation carried by the
+        event (order_code / metadata) is used to find the pending local
+        record and adopt the provider id before applying the event.
+        Events without correlation keep the old behavior: logged and
+        ignored.
         """
         if provider_name != "pagarme":
             raise ValueError(f"Billing webhooks not supported for provider '{provider_name}'")
@@ -438,6 +449,8 @@ class SaaSBillingService:
             )
         )
         sub = result.scalar_one_or_none()
+        if not sub:
+            sub = await self._adopt_provider_subscription(event)
         if not sub:
             logger.warning(
                 f"Billing webhook for unknown subscription: {event['provider_subscription_id']}"
@@ -496,6 +509,69 @@ class SaaSBillingService:
         await self.db.refresh(sub)
         logger.info(
             f"Billing webhook applied: org={sub.organization_id} type={event_type} status={sub.status}"
+        )
+        return sub
+
+    async def _adopt_provider_subscription(
+        self, event: Dict[str, Any]
+    ) -> Optional[OrganizationSubscription]:
+        """Adopt the provider id of a hosted-checkout subscription.
+
+        Looks up the local Pagar.me subscription of the correlated
+        organization that is still waiting for its provider id
+        (provider_subscription_id IS NULL — the state left by
+        create_subscription with payment_method="credit_card") and
+        binds the webhook's provider subscription id to it. When the
+        correlation also names a plan, it must match the local plan —
+        a mismatch means the event is not for this record and nothing
+        is adopted. Returns the adopted subscription, or None when
+        there is no safe match (no correlation, no pending record, or
+        plan mismatch), leaving the record untouched.
+        """
+        organization_id = event.get("organization_id")
+        if not organization_id:
+            return None
+
+        result = await self.db.execute(
+            select(OrganizationSubscription).where(
+                and_(
+                    OrganizationSubscription.organization_id == organization_id,
+                    OrganizationSubscription.provider_subscription_id.is_(None),
+                    OrganizationSubscription.billing_provider == BillingProvider.PAGARME,
+                )
+            )
+        )
+        sub = result.scalar_one_or_none()
+        if not sub:
+            return None
+
+        plan_code = event.get("plan_code")
+        if plan_code:
+            plan = await self.get_plan_by_id(sub.plan_id)
+            if plan and plan.code != plan_code:
+                logger.warning(
+                    "Refusing to adopt Pagar.me subscription "
+                    f"{event['provider_subscription_id']} for org {organization_id}: "
+                    f"correlated plan '{plan_code}' != local plan '{plan.code}'"
+                )
+                return None
+
+        sub.provider_subscription_id = event["provider_subscription_id"]
+        await self._record_event(
+            organization_id=sub.organization_id,
+            subscription_id=sub.id,
+            event_type="subscription_provider_id_adopted",
+            provider="pagarme",
+            payload={
+                "provider_subscription_id": event["provider_subscription_id"],
+                "order_code": event.get("order_code"),
+                "source_event_type": event.get("event_type"),
+            },
+        )
+        await self.db.flush()
+        logger.info(
+            f"Adopted Pagar.me subscription {event['provider_subscription_id']} "
+            f"for org {organization_id}"
         )
         return sub
 
