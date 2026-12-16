@@ -31,13 +31,13 @@ PLAN_DEFINITIONS = [
         "allow_whatsapp_intelligence": False,
     },
     {
-        "code": "starter",
-        "name": "Starter",
-        "description": "Para pequenos negócios",
-        "price_monthly": Decimal("29.90"),
-        "max_charges_per_month": 100,
+        "code": "essencial",
+        "name": "Essencial",
+        "description": "Para quem cobra pelo WhatsApp: cobranças, número oficial e lembretes automáticos",
+        "price_monthly": Decimal("49.90"),
+        "max_charges_per_month": 150,
         "max_customers": 100,
-        "max_team_members": 2,
+        "max_team_members": 1,
         "max_message_templates": 10,
         "max_recurring_tasks": 5,
         "max_whatsapp_messages_per_month": 500,
@@ -48,13 +48,13 @@ PLAN_DEFINITIONS = [
         "allow_whatsapp_intelligence": True,
     },
     {
-        "code": "professional",
-        "name": "Professional",
-        "description": "Para profissionais e empresas em crescimento",
-        "price_monthly": Decimal("79.90"),
+        "code": "pro",
+        "name": "Pro",
+        "description": "IA completa no WhatsApp, contas a pagar com autorização e relatórios",
+        "price_monthly": Decimal("99.90"),
         "max_charges_per_month": 500,
         "max_customers": 500,
-        "max_team_members": 5,
+        "max_team_members": 3,
         "max_message_templates": 50,
         "max_recurring_tasks": 20,
         "max_whatsapp_messages_per_month": 5000,
@@ -65,11 +65,11 @@ PLAN_DEFINITIONS = [
         "allow_whatsapp_intelligence": True,
     },
     {
-        "code": "business",
-        "name": "Business",
-        "description": "Para empresas estabelecidas",
+        "code": "empresas",
+        "name": "Empresas",
+        "description": "Alto volume, multi-organização e suporte prioritário",
         "price_monthly": Decimal("199.90"),
-        "max_charges_per_month": 5000,
+        "max_charges_per_month": 2000,
         "max_customers": 5000,
         "max_team_members": 20,
         "max_message_templates": 200,
@@ -82,6 +82,12 @@ PLAN_DEFINITIONS = [
         "allow_whatsapp_intelligence": True,
     },
 ]
+
+# Maps a billing provider instance name to the persisted enum value.
+_BILLING_PROVIDER_ENUM = {
+    "fake": BillingProvider.FAKE,
+    "pagarme": BillingProvider.PAGARME,
+}
 
 
 class SaaSBillingService:
@@ -205,7 +211,7 @@ class SaaSBillingService:
             organization_id=organization_id,
             plan_id=plan.id,
             status=SubscriptionStatus.ACTIVE,
-            billing_provider=BillingProvider.FAKE,
+            billing_provider=_BILLING_PROVIDER_ENUM.get(self.provider.name, BillingProvider.FAKE),
             provider_subscription_id=provider_result.get("provider_subscription_id"),
             current_period_start=now,
             current_period_end=now + timedelta(days=30),
@@ -326,6 +332,12 @@ class SaaSBillingService:
         else:
             provider_result = {"status": "active", "cancel_at_period_end": False}
 
+        # Some providers (e.g. Pagar.me) reactivate by recreating the
+        # subscription — adopt the new provider id when one is returned.
+        new_provider_id = provider_result.get("provider_subscription_id")
+        if new_provider_id:
+            sub.provider_subscription_id = new_provider_id
+
         sub.cancel_at_period_end = False
         sub.status = SubscriptionStatus.ACTIVE
         now = datetime.now(timezone.utc)
@@ -342,6 +354,102 @@ class SaaSBillingService:
 
         await self.db.commit()
         await self.db.refresh(sub)
+        return sub
+
+    async def process_billing_webhook(
+        self, provider_name: str, payload: Dict[str, Any]
+    ) -> Optional[OrganizationSubscription]:
+        """Apply a billing provider webhook to the local subscription.
+
+        Currently supports Pagar.me recurrence events:
+        - charge.paid / invoice.paid / subscription.created -> ACTIVE
+          (entitlements follow the subscribed plan)
+        - charge.payment_failed / invoice.payment_failed -> PAST_DUE
+          (grace state: data is never deleted; entitlements stay with the
+          plan until the provider cancels or the payment recovers)
+        - subscription.canceled / subscription.expired -> CANCELLED/EXPIRED
+          and downgrade to the Free plan (mirrors cancel_subscription)
+
+        Idempotent: a webhook whose provider event id was already recorded
+        is acknowledged without re-applying state transitions.
+        """
+        if provider_name != "pagarme":
+            raise ValueError(f"Billing webhooks not supported for provider '{provider_name}'")
+
+        # Parsing needs no API credentials (mirrors the Asaas __new__ pattern).
+        from app.billing_providers.pagarme_billing_provider import PagarMeBillingProvider
+        provider = PagarMeBillingProvider.__new__(PagarMeBillingProvider)
+        event = provider.parse_webhook_event(payload)
+        if not event:
+            logger.warning("Could not parse Pagar.me billing webhook payload")
+            return None
+
+        result = await self.db.execute(
+            select(OrganizationSubscription).where(
+                OrganizationSubscription.provider_subscription_id
+                == event["provider_subscription_id"]
+            )
+        )
+        sub = result.scalar_one_or_none()
+        if not sub:
+            logger.warning(
+                f"Billing webhook for unknown subscription: {event['provider_subscription_id']}"
+            )
+            return None
+
+        # Idempotency: skip if this provider event was already recorded.
+        if event.get("provider_event_id"):
+            existing = await self.db.execute(
+                select(BillingEvent).where(
+                    and_(
+                        BillingEvent.organization_id == sub.organization_id,
+                        BillingEvent.provider_event_id == event["provider_event_id"],
+                    )
+                )
+            )
+            if existing.scalar_one_or_none():
+                logger.info(f"Duplicate billing webhook skipped: {event['provider_event_id']}")
+                return sub
+
+        event_type = event["event_type"]
+        if event_type in ("charge.paid", "invoice.paid", "subscription.created"):
+            sub.status = SubscriptionStatus.ACTIVE
+            sub.cancel_at_period_end = False
+            for field in ("current_period_start", "current_period_end"):
+                raw_value = event.get(field)
+                if raw_value:
+                    try:
+                        setattr(sub, field, datetime.fromisoformat(str(raw_value).replace("Z", "+00:00")))
+                    except ValueError:
+                        pass
+        elif event_type in ("charge.payment_failed", "invoice.payment_failed"):
+            sub.status = SubscriptionStatus.PAST_DUE
+        elif event_type in ("subscription.canceled", "subscription.expired"):
+            sub.status = (
+                SubscriptionStatus.EXPIRED
+                if event_type == "subscription.expired"
+                else SubscriptionStatus.CANCELLED
+            )
+            sub.cancel_at_period_end = False
+            free_plan = await self.get_plan_by_code("free")
+            if free_plan:
+                sub.plan_id = free_plan.id
+        # Other event types are recorded for audit without state changes.
+
+        await self._record_event(
+            organization_id=sub.organization_id,
+            subscription_id=sub.id,
+            event_type=event_type,
+            provider="pagarme",
+            payload=event.get("raw_data") or {},
+            provider_event_id=event.get("provider_event_id"),
+        )
+
+        await self.db.commit()
+        await self.db.refresh(sub)
+        logger.info(
+            f"Billing webhook applied: org={sub.organization_id} type={event_type} status={sub.status}"
+        )
         return sub
 
     async def fake_checkout(

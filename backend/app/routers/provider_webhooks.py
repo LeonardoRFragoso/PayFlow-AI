@@ -185,6 +185,97 @@ async def mercado_pago_webhook(
         )
 
 
+@router.post("/pagarme")
+async def pagarme_webhook(
+    request: Request,
+    background_tasks: BackgroundTasks,
+    db: AsyncSession = Depends(get_db)
+):
+    """Receive Pagar.me payment notifications for PayFlow charges.
+
+    Security:
+    - Validates the Basic Auth credentials configured on the webhook in the
+      Pagar.me dashboard (Pagar.me does not sign webhook payloads)
+    - Idempotent: duplicate events are not re-processed
+    - Rate limited per IP
+    - No sensitive payload data is logged or stored
+    """
+    await webhook_rate_limiter.check(request, "pagarme")
+
+    try:
+        body = await request.json()
+        headers = {k.lower(): v for k, v in request.headers.items()}
+
+        from app.providers.pagarme_provider import PagarMePaymentProvider
+
+        pagarme_provider = PagarMePaymentProvider.__new__(PagarMePaymentProvider)
+        pagarme_provider.name = "pagarme"
+
+        if not pagarme_provider.validate_webhook(headers, body):
+            logger.warning("Invalid Pagar.me webhook credentials — rejecting")
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                detail="Invalid webhook credentials"
+            )
+
+        event_id = body.get("id")
+        event_type = body.get("type", "unknown")
+        data = body.get("data") or {}
+        data_id = data.get("id") if isinstance(data, dict) else None
+
+        # Idempotency: use the webhook event id if present, otherwise a
+        # composite key of event type + affected object id.
+        idempotency_key = str(event_id) if event_id else f"pagarme_{data_id}_{event_type}"
+
+        existing = await db.execute(
+            select(ProviderEvent).where(
+                ProviderEvent.provider == "pagarme",
+                ProviderEvent.external_id == idempotency_key,
+                ProviderEvent.processed == True
+            ).limit(1)
+        )
+        if existing.scalar_one_or_none():
+            logger.info(f"Duplicate Pagar.me webhook idempotency_key={idempotency_key} — skipping")
+            return {"status": "duplicate", "detail": "Event already processed"}
+
+        log_webhook_received("pagarme", event_type, data_id)
+
+        # Sanitize payload before processing/storage
+        sanitized_body = sanitize_webhook_data(body)
+
+        service = ChargeService(db)
+        charge = await service.process_webhook_payload("pagarme", body)
+
+        if event_id or data_id:
+            from datetime import datetime, timezone
+            event_record = ProviderEvent(
+                provider="pagarme",
+                event_type=event_type,
+                external_id=idempotency_key,
+                payload=sanitized_body,
+                processed=True,
+                processed_at=datetime.now(timezone.utc),
+            )
+            db.add(event_record)
+
+        if charge:
+            await db.commit()
+
+            if charge.status == ChargeStatus.PAID:
+                log_payment_confirmed(charge.user_id, charge.id, "pagarme")
+            return {"status": "processed", "charge_id": charge.id}
+        return {"status": "ignored"}
+
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.error(f"Error processing Pagar.me provider webhook: {str(e)}", exc_info=True)
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="Error processing webhook"
+        )
+
+
 @router.post("/asaas")
 async def asaas_webhook(
     request: Request,

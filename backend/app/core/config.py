@@ -97,6 +97,19 @@ class Settings(BaseSettings):
     ASAAS_WEBHOOK_TOKEN: Optional[str] = None
     ENABLE_ASAAS_CHARGE_PROVIDER: bool = False
 
+    # Pagar.me charge + billing provider (house default gateway — Sprint PayFlow 0)
+    # API v5 uses the same host for test and production; the key prefix decides
+    # the mode (sk_test_... = test, sk_live_... = production).
+    PAGARME_ENVIRONMENT: str = "test"
+    PAGARME_API_BASE_URL: str = "https://api.pagar.me/core/v5"
+    PAGARME_SECRET_KEY: Optional[str] = None
+    # Webhooks are authenticated with the Basic Auth credentials configured on
+    # the webhook in the Pagar.me dashboard (Pagar.me does not sign payloads).
+    PAGARME_WEBHOOK_USER: Optional[str] = None
+    PAGARME_WEBHOOK_PASSWORD: Optional[str] = None
+    ENABLE_PAGARME_CHARGE_PROVIDER: bool = False
+    PAGARME_PIX_EXPIRES_IN: int = 3600
+
     class Config:
         env_file = ".env"
         case_sensitive = True

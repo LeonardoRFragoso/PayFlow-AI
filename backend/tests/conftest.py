@@ -138,7 +138,7 @@ async def sample_organization(db_session, sample_user):
     await billing.seed_plans()
     await billing.ensure_free_subscription(org.id)
     try:
-        await billing.change_plan(org.id, "professional")
+        await billing.change_plan(org.id, "pro")
     except Exception:
         pass
 
@@ -173,7 +173,7 @@ async def second_organization(db_session, second_user):
     await billing.seed_plans()
     await billing.ensure_free_subscription(org.id)
     try:
-        await billing.change_plan(org.id, "professional")
+        await billing.change_plan(org.id, "pro")
     except Exception:
         pass
 

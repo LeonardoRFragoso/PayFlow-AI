@@ -17,6 +17,7 @@ class BillingProvider(str, enum.Enum):
     FAKE = "fake"
     STRIPE_SANDBOX = "stripe_sandbox"
     MERCADO_PAGO_SANDBOX = "mercado_pago_sandbox"
+    PAGARME = "pagarme"
 
 
 class SubscriptionPlan(Base):
