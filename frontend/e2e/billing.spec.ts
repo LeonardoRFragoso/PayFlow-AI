@@ -27,7 +27,7 @@ test.describe('Billing Section E2E', () => {
     await demoLogin(page);
     await scrollToBilling(page);
     await expect(page.getByTestId('plan-card-free')).toBeVisible({ timeout: 15000 });
-    await expect(page.getByTestId('plan-card-professional')).toBeVisible({ timeout: 15000 });
+    await expect(page.getByTestId('plan-card-pro')).toBeVisible({ timeout: 15000 });
   });
 
   test('3. Usage meters are visible', async ({ page }) => {

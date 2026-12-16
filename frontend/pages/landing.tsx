@@ -18,32 +18,64 @@ export default function Landing() {
   const router = useRouter();
   const [selectedPlan, setSelectedPlan] = useState<'free' | 'pro'>('pro');
 
-  const plans = {
-    free: {
-      name: 'Gratuito',
+  // Approved plan ladder (Léo, 2026-12-15) — mirrors the backend
+  // PLAN_DEFINITIONS in saas_billing_service.py.
+  const plans = [
+    {
+      code: 'free',
+      name: 'Free',
       price: 0,
+      highlight: false,
       features: [
-        '20 transações por mês',
-        'WhatsApp integrado',
+        '20 cobranças por mês',
         'Dashboard web',
-        'Insights básicos',
+        'Links de pagamento',
+        '1 usuário',
         'Suporte por email'
       ]
     },
-    pro: {
-      name: 'Pro',
-      price: 29.90,
+    {
+      code: 'essencial',
+      name: 'Essencial',
+      price: 49.90,
+      highlight: false,
       features: [
-        'Transações ilimitadas',
-        'WhatsApp integrado',
-        'Dashboard avançado',
-        'Insights com IA',
-        'Suporte prioritário',
+        '150 cobranças por mês',
+        'WhatsApp com número oficial',
+        'Lembretes automáticos de vencimento',
+        'Regras de cobrança',
         'Exportação PDF',
-        'Categorias personalizadas'
+        '1 usuário'
+      ]
+    },
+    {
+      code: 'pro',
+      name: 'Pro',
+      price: 99.90,
+      highlight: true,
+      features: [
+        '500 cobranças por mês',
+        'IA completa no WhatsApp',
+        'Contas a pagar com autorização',
+        'Relatórios e top devedores',
+        'OCR de documentos',
+        '3 usuários'
+      ]
+    },
+    {
+      code: 'empresas',
+      name: 'Empresas',
+      price: 199.90,
+      highlight: false,
+      features: [
+        '2.000 cobranças por mês',
+        'Analytics avançado',
+        'Múltiplas organizações',
+        'Até 20 usuários',
+        'Suporte prioritário'
       ]
     }
-  };
+  ];
 
   return (
     <div className="min-h-screen bg-gradient-to-br from-primary-50 via-white to-primary-50">
@@ -242,53 +274,48 @@ export default function Landing() {
             Comece grátis e faça upgrade quando precisar
           </p>
 
-          <div className="grid md:grid-cols-2 gap-8 max-w-4xl mx-auto">
-            <div className="bg-white rounded-2xl shadow-lg p-8 border-2 border-gray-200">
-              <h3 className="text-2xl font-bold text-gray-900 mb-2">{plans.free.name}</h3>
-              <div className="mb-6">
-                <span className="text-4xl font-bold text-gray-900">R$ {plans.free.price}</span>
-                <span className="text-gray-600">/mês</span>
-              </div>
-              <ul className="space-y-3 mb-8">
-                {plans.free.features.map((feature, index) => (
-                  <li key={index} className="flex items-center gap-2">
-                    <Check className="w-5 h-5 text-green-500" />
-                    <span className="text-gray-700">{feature}</span>
-                  </li>
-                ))}
-              </ul>
-              <Link
-                href="/register"
-                className="block w-full bg-gray-100 text-gray-900 py-3 rounded-lg font-semibold text-center hover:bg-gray-200 transition-colors"
+          <div className="grid md:grid-cols-2 lg:grid-cols-4 gap-8 max-w-6xl mx-auto">
+            {plans.map((plan) => (
+              <div
+                key={plan.code}
+                className={
+                  plan.highlight
+                    ? 'bg-gradient-to-br from-primary-600 to-primary-700 rounded-2xl shadow-xl p-8 border-2 border-primary-600 relative'
+                    : 'bg-white rounded-2xl shadow-lg p-8 border-2 border-gray-200'
+                }
               >
-                Começar Grátis
-              </Link>
-            </div>
-
-            <div className="bg-gradient-to-br from-primary-600 to-primary-700 rounded-2xl shadow-xl p-8 border-2 border-primary-600 relative">
-              <div className="absolute -top-4 left-1/2 transform -translate-x-1/2 bg-yellow-400 text-gray-900 px-4 py-1 rounded-full text-sm font-bold">
-                MAIS POPULAR
+                {plan.highlight && (
+                  <div className="absolute -top-4 left-1/2 transform -translate-x-1/2 bg-yellow-400 text-gray-900 px-4 py-1 rounded-full text-sm font-bold">
+                    MAIS POPULAR
+                  </div>
+                )}
+                <h3 className={`text-2xl font-bold mb-2 ${plan.highlight ? 'text-white' : 'text-gray-900'}`}>{plan.name}</h3>
+                <div className="mb-6">
+                  <span className={`text-4xl font-bold ${plan.highlight ? 'text-white' : 'text-gray-900'}`}>
+                    R$ {plan.price.toFixed(2).replace('.', ',')}
+                  </span>
+                  <span className={plan.highlight ? 'text-primary-100' : 'text-gray-600'}>/mês</span>
+                </div>
+                <ul className="space-y-3 mb-8">
+                  {plan.features.map((feature, index) => (
+                    <li key={index} className="flex items-center gap-2">
+                      <Check className={`w-5 h-5 ${plan.highlight ? 'text-yellow-400' : 'text-green-500'}`} />
+                      <span className={plan.highlight ? 'text-white' : 'text-gray-700'}>{feature}</span>
+                    </li>
+                  ))}
+                </ul>
+                <Link
+                  href="/register"
+                  className={
+                    plan.highlight
+                      ? 'block w-full bg-white text-primary-600 py-3 rounded-lg font-bold text-center hover:bg-primary-50 transition-colors'
+                      : 'block w-full bg-gray-100 text-gray-900 py-3 rounded-lg font-semibold text-center hover:bg-gray-200 transition-colors'
+                  }
+                >
+                  {plan.price === 0 ? 'Começar Grátis' : 'Começar Agora'}
+                </Link>
               </div>
-              <h3 className="text-2xl font-bold text-white mb-2">{plans.pro.name}</h3>
-              <div className="mb-6">
-                <span className="text-4xl font-bold text-white">R$ {plans.pro.price}</span>
-                <span className="text-primary-100">/mês</span>
-              </div>
-              <ul className="space-y-3 mb-8">
-                {plans.pro.features.map((feature, index) => (
-                  <li key={index} className="flex items-center gap-2">
-                    <Check className="w-5 h-5 text-yellow-400" />
-                    <span className="text-white">{feature}</span>
-                  </li>
-                ))}
-              </ul>
-              <Link
-                href="/register"
-                className="block w-full bg-white text-primary-600 py-3 rounded-lg font-bold text-center hover:bg-primary-50 transition-colors"
-              >
-                Começar Agora
-              </Link>
-            </div>
+            ))}
           </div>
         </div>
       </section>

@@ -16,7 +16,11 @@ class FakeBillingProvider(BaseBillingProvider):
         return "fake"
 
     async def create_subscription(
-        self, plan_code: str, organization_id: int
+        self,
+        plan_code: str,
+        organization_id: int,
+        payment_method: str = "boleto",
+        customer: Any = None,
     ) -> Dict[str, Any]:
         now = datetime.now(timezone.utc)
         sub_id = f"fake_sub_{uuid.uuid4().hex[:12]}"
@@ -24,6 +28,7 @@ class FakeBillingProvider(BaseBillingProvider):
         return {
             "provider_subscription_id": sub_id,
             "status": "active",
+            "payment_method": payment_method,
             "current_period_start": now.isoformat(),
             "current_period_end": (now + timedelta(days=30)).isoformat(),
             "trial_ends_at": None,

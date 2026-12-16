@@ -8,6 +8,8 @@ from app.models.billing import (
     SubscriptionStatus, BillingProvider,
 )
 from app.billing_providers.factory import get_billing_provider
+from app.models.organization import Organization
+from app.models.user import User
 from app.core.config import settings
 from app.core.logging import logger
 
@@ -192,10 +194,49 @@ class SaaSBillingService:
         logger.info(f"Free subscription created for org {organization_id}")
         return sub
 
+    async def _build_provider_customer(self, organization_id: int) -> Dict[str, Any]:
+        """Build the billing-provider customer from the REAL organization data.
+
+        Uses the organization's own name/email/document/phone; the owner
+        user's email/phone are only fallbacks for fields the organization
+        itself does not carry.
+        """
+        result = await self.db.execute(
+            select(Organization).where(Organization.id == organization_id)
+        )
+        org = result.scalar_one_or_none()
+        if not org:
+            return {}
+
+        customer: Dict[str, Any] = {"name": org.name}
+        if org.email:
+            customer["email"] = org.email
+        if org.document:
+            customer["document"] = org.document
+        if org.phone:
+            customer["phone"] = org.phone
+
+        if not customer.get("email") or not customer.get("phone"):
+            owner = await self.db.get(User, org.owner_user_id)
+            if owner:
+                if not customer.get("email") and owner.email:
+                    customer["email"] = owner.email
+                if not customer.get("phone") and owner.phone_number:
+                    customer["phone"] = owner.phone_number
+        return customer
+
     async def create_subscription(
-        self, organization_id: int, plan_code: str
+        self, organization_id: int, plan_code: str, payment_method: str = "boleto"
     ) -> OrganizationSubscription:
-        """Create a new subscription (fake provider by default)."""
+        """Create a new subscription with the configured billing provider.
+
+        payment_method="boleto" creates the provider subscription
+        directly; "credit_card" goes through the provider's hosted
+        checkout (Pagar.me) — the provider result then carries the
+        checkout URL and status "pending" (recorded in the billing
+        event), and the provider-side subscription materializes when
+        the customer completes the checkout.
+        """
         plan = await self.get_plan_by_code(plan_code)
         if not plan:
             raise ValueError(f"Plan '{plan_code}' not found")
@@ -204,7 +245,13 @@ class SaaSBillingService:
         if existing:
             raise ValueError("Organization already has a subscription. Use change_plan instead.")
 
-        provider_result = await self.provider.create_subscription(plan_code, organization_id)
+        customer = await self._build_provider_customer(organization_id)
+        provider_result = await self.provider.create_subscription(
+            plan_code,
+            organization_id,
+            payment_method=payment_method,
+            customer=customer,
+        )
         now = datetime.now(timezone.utc)
 
         sub = OrganizationSubscription(
