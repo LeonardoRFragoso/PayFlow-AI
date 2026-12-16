@@ -70,23 +70,23 @@ interface Entitlements {
 
 const PLAN_ICONS: Record<string, React.ReactNode> = {
   free: <Zap className="w-5 h-5 text-gray-500" />,
-  starter: <TrendingUp className="w-5 h-5 text-blue-500" />,
-  professional: <Crown className="w-5 h-5 text-purple-500" />,
-  business: <Crown className="w-5 h-5 text-amber-500" />,
+  essencial: <TrendingUp className="w-5 h-5 text-blue-500" />,
+  pro: <Crown className="w-5 h-5 text-purple-500" />,
+  empresas: <Crown className="w-5 h-5 text-amber-500" />,
 };
 
 const PLAN_COLORS: Record<string, string> = {
   free: 'border-gray-300 dark:border-gray-600',
-  starter: 'border-blue-300 dark:border-blue-700',
-  professional: 'border-purple-300 dark:border-purple-700',
-  business: 'border-amber-300 dark:border-amber-700',
+  essencial: 'border-blue-300 dark:border-blue-700',
+  pro: 'border-purple-300 dark:border-purple-700',
+  empresas: 'border-amber-300 dark:border-amber-700',
 };
 
 const PLAN_BG: Record<string, string> = {
   free: 'bg-gray-50 dark:bg-gray-800/50',
-  starter: 'bg-blue-50 dark:bg-blue-900/20',
-  professional: 'bg-purple-50 dark:bg-purple-900/20',
-  business: 'bg-amber-50 dark:bg-amber-900/20',
+  essencial: 'bg-blue-50 dark:bg-blue-900/20',
+  pro: 'bg-purple-50 dark:bg-purple-900/20',
+  empresas: 'bg-amber-50 dark:bg-amber-900/20',
 };
 
 function formatLimit(value: number | null | undefined): string {

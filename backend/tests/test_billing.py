@@ -143,9 +143,9 @@ class TestPlanSeeding:
         plans = await service.list_plans(active_only=False)
         codes = [p.code for p in plans]
         assert "free" in codes
-        assert "starter" in codes
-        assert "professional" in codes
-        assert "business" in codes
+        assert "essencial" in codes
+        assert "pro" in codes
+        assert "empresas" in codes
 
     @pytest.mark.asyncio
     async def test_free_plan_limits(self, test_session):
@@ -162,7 +162,7 @@ class TestPlanSeeding:
     async def test_professional_plan_features(self, test_session):
         service = SaaSBillingService(test_session)
         await service.seed_plans()
-        prof = await service.get_plan_by_code("professional")
+        prof = await service.get_plan_by_code("pro")
         assert prof.allow_ocr is True
         assert prof.allow_pdf_export is True
         assert prof.allow_advanced_analytics is True
@@ -195,17 +195,17 @@ class TestChangePlan:
         service = SaaSBillingService(test_session)
         await service.seed_plans()
         await service.ensure_free_subscription(authed_org.id)
-        sub = await service.change_plan(authed_org.id, "professional")
+        sub = await service.change_plan(authed_org.id, "pro")
         assert sub.status == SubscriptionStatus.ACTIVE
         plan = await service.get_current_plan(authed_org.id)
-        assert plan.code == "professional"
+        assert plan.code == "pro"
 
     @pytest.mark.asyncio
     async def test_change_plan_records_event(self, test_session, authed_org):
         service = SaaSBillingService(test_session)
         await service.seed_plans()
         await service.ensure_free_subscription(authed_org.id)
-        await service.change_plan(authed_org.id, "starter")
+        await service.change_plan(authed_org.id, "essencial")
         events = await service.get_billing_events(authed_org.id)
         event_types = [e.event_type for e in events]
         assert "plan_changed" in event_types
@@ -215,7 +215,7 @@ class TestChangePlan:
         service = SaaSBillingService(test_session)
         await service.seed_plans()
         await service.ensure_free_subscription(authed_org.id)
-        await service.change_plan(authed_org.id, "professional")
+        await service.change_plan(authed_org.id, "pro")
         sub = await service.cancel_subscription(authed_org.id)
         assert sub.status == SubscriptionStatus.CANCELLED
         assert sub.cancel_at_period_end is True
@@ -225,7 +225,7 @@ class TestChangePlan:
         service = SaaSBillingService(test_session)
         await service.seed_plans()
         await service.ensure_free_subscription(authed_org.id)
-        await service.change_plan(authed_org.id, "professional")
+        await service.change_plan(authed_org.id, "pro")
         await service.cancel_subscription(authed_org.id)
         sub = await service.reactivate_subscription(authed_org.id)
         assert sub.status == SubscriptionStatus.ACTIVE
@@ -283,7 +283,7 @@ class TestEntitlements:
         service = SaaSBillingService(test_session)
         await service.seed_plans()
         await service.ensure_free_subscription(authed_org.id)
-        await service.change_plan(authed_org.id, "professional")
+        await service.change_plan(authed_org.id, "pro")
         ent_svc = EntitlementsService(test_session)
         result = await ent_svc.can_use_ocr(authed_org.id)
         assert result["allowed"] is True
@@ -293,7 +293,7 @@ class TestEntitlements:
         service = SaaSBillingService(test_session)
         await service.seed_plans()
         await service.ensure_free_subscription(authed_org.id)
-        await service.change_plan(authed_org.id, "professional")
+        await service.change_plan(authed_org.id, "pro")
         ent_svc = EntitlementsService(test_session)
         result = await ent_svc.can_export_pdf(authed_org.id)
         assert result["allowed"] is True
@@ -362,16 +362,16 @@ class TestFakeCheckout:
         service = SaaSBillingService(test_session)
         await service.seed_plans()
         await service.ensure_free_subscription(authed_org.id)
-        sub = await service.fake_checkout(authed_org.id, "business")
+        sub = await service.fake_checkout(authed_org.id, "empresas")
         plan = await service.get_current_plan(authed_org.id)
-        assert plan.code == "business"
+        assert plan.code == "empresas"
 
     @pytest.mark.asyncio
     async def test_fake_checkout_records_event(self, test_session, authed_org):
         service = SaaSBillingService(test_session)
         await service.seed_plans()
         await service.ensure_free_subscription(authed_org.id)
-        await service.fake_checkout(authed_org.id, "starter")
+        await service.fake_checkout(authed_org.id, "essencial")
         events = await service.get_billing_events(authed_org.id)
         event_types = [e.event_type for e in events]
         assert "plan_changed" in event_types
@@ -394,7 +394,7 @@ class TestBillingProvider:
     async def test_fake_provider_create_subscription(self):
         from app.billing_providers.fake_billing_provider import FakeBillingProvider
         provider = FakeBillingProvider()
-        result = await provider.create_subscription("professional", organization_id=1)
+        result = await provider.create_subscription("pro", organization_id=1)
         assert "provider_subscription_id" in result
         assert result["status"] == "active"
 
@@ -407,7 +407,7 @@ class TestBillingEndpoints:
         data = resp.json()
         codes = [p["code"] for p in data]
         assert "free" in codes
-        assert "professional" in codes
+        assert "pro" in codes
 
     @pytest.mark.asyncio
     async def test_get_subscription(self, client, auth_headers, authed_org, test_session):
@@ -447,19 +447,19 @@ class TestBillingEndpoints:
         await service.ensure_free_subscription(authed_org.id)
         resp = await client.post(
             "/saas-billing/subscription/change-plan",
-            json={"plan_code": "professional"},
+            json={"plan_code": "pro"},
             headers=auth_headers,
         )
         assert resp.status_code == 200
         data = resp.json()
-        assert data["plan_code"] == "professional"
+        assert data["plan_code"] == "pro"
 
     @pytest.mark.asyncio
     async def test_cancel_subscription_endpoint(self, client, auth_headers, authed_org, test_session):
         service = SaaSBillingService(test_session)
         await service.seed_plans()
         await service.ensure_free_subscription(authed_org.id)
-        await service.change_plan(authed_org.id, "professional")
+        await service.change_plan(authed_org.id, "pro")
         resp = await client.post(
             "/saas-billing/subscription/cancel",
             headers=auth_headers,
@@ -475,12 +475,12 @@ class TestBillingEndpoints:
         await service.ensure_free_subscription(authed_org.id)
         resp = await client.post(
             "/saas-billing/fake/checkout",
-            json={"plan_code": "business"},
+            json={"plan_code": "empresas"},
             headers=auth_headers,
         )
         assert resp.status_code == 200
         data = resp.json()
-        assert data["plan_code"] == "business"
+        assert data["plan_code"] == "empresas"
         assert "no real payment" in data["message"].lower()
 
 
@@ -490,14 +490,14 @@ class TestSubscriptionSummary:
         service = SaaSBillingService(test_session)
         await service.seed_plans()
         await service.ensure_free_subscription(authed_org.id)
-        await service.change_plan(authed_org.id, "professional")
+        await service.change_plan(authed_org.id, "pro")
         await service.increment_usage(authed_org.id, "charges_created", 5)
         summary = await service.get_subscription_summary(authed_org.id)
         assert "subscription" in summary
         assert "plan" in summary
         assert "usage" in summary
         assert "entitlements" in summary
-        assert summary["plan"]["code"] == "professional"
+        assert summary["plan"]["code"] == "pro"
         assert summary["usage"]["charges_created"] == 5
         assert summary["entitlements"]["allow_ocr"] is True
 
@@ -535,8 +535,8 @@ class TestSeedIdempotency:
     async def test_business_plan_limits(self, test_session):
         service = SaaSBillingService(test_session)
         await service.seed_plans()
-        biz = await service.get_plan_by_code("business")
-        assert biz.max_charges_per_month == 5000
+        biz = await service.get_plan_by_code("empresas")
+        assert biz.max_charges_per_month == 2000
         assert biz.max_customers == 5000
         assert biz.max_team_members == 20
         assert biz.max_whatsapp_messages_per_month is None
@@ -551,39 +551,39 @@ class TestDowngradeProtection:
         service = SaaSBillingService(test_session)
         await service.seed_plans()
         await service.ensure_free_subscription(authed_org.id)
-        sub = await service.change_plan(authed_org.id, "professional")
+        sub = await service.change_plan(authed_org.id, "pro")
         assert sub.status == SubscriptionStatus.ACTIVE
         plan = await service.get_current_plan(authed_org.id)
-        assert plan.code == "professional"
+        assert plan.code == "pro"
 
     @pytest.mark.asyncio
     async def test_downgrade_within_limit_allowed(self, test_session, authed_org):
         service = SaaSBillingService(test_session)
         await service.seed_plans()
         await service.ensure_free_subscription(authed_org.id)
-        await service.change_plan(authed_org.id, "professional")
+        await service.change_plan(authed_org.id, "pro")
         # No usage, so downgrade should be fine
-        sub = await service.change_plan(authed_org.id, "starter")
+        sub = await service.change_plan(authed_org.id, "essencial")
         plan = await service.get_current_plan(authed_org.id)
-        assert plan.code == "starter"
+        assert plan.code == "essencial"
 
     @pytest.mark.asyncio
     async def test_downgrade_blocked_when_usage_exceeds(self, test_session, authed_org):
         service = SaaSBillingService(test_session)
         await service.seed_plans()
         await service.ensure_free_subscription(authed_org.id)
-        await service.change_plan(authed_org.id, "professional")
-        # Exceed starter limits (100 charges)
-        await service.increment_usage(authed_org.id, "charges_created", 150)
+        await service.change_plan(authed_org.id, "pro")
+        # Exceed essencial limits (150 charges)
+        await service.increment_usage(authed_org.id, "charges_created", 200)
         with pytest.raises(ValueError, match="current_usage_exceeds_target_plan"):
-            await service.change_plan(authed_org.id, "starter")
+            await service.change_plan(authed_org.id, "essencial")
 
     @pytest.mark.asyncio
     async def test_downgrade_to_free_blocked_when_usage_exceeds(self, test_session, authed_org):
         service = SaaSBillingService(test_session)
         await service.seed_plans()
         await service.ensure_free_subscription(authed_org.id)
-        await service.change_plan(authed_org.id, "professional")
+        await service.change_plan(authed_org.id, "pro")
         # Exceed free limits (20 charges)
         await service.increment_usage(authed_org.id, "charges_created", 25)
         with pytest.raises(ValueError, match="current_usage_exceeds_target_plan"):
@@ -594,7 +594,7 @@ class TestDowngradeProtection:
         service = SaaSBillingService(test_session)
         await service.seed_plans()
         await service.ensure_free_subscription(authed_org.id)
-        await service.change_plan(authed_org.id, "starter")
+        await service.change_plan(authed_org.id, "essencial")
         events = await service.get_billing_events(authed_org.id)
         event_types = [e.event_type for e in events]
         assert "plan_changed" in event_types
@@ -604,7 +604,7 @@ class TestDowngradeProtection:
         service = SaaSBillingService(test_session)
         await service.seed_plans()
         await service.ensure_free_subscription(authed_org.id)
-        await service.change_plan(authed_org.id, "professional")
+        await service.change_plan(authed_org.id, "pro")
         await service.cancel_subscription(authed_org.id)
         events = await service.get_billing_events(authed_org.id)
         event_types = [e.event_type for e in events]
@@ -615,7 +615,7 @@ class TestDowngradeProtection:
         service = SaaSBillingService(test_session)
         await service.seed_plans()
         await service.ensure_free_subscription(authed_org.id)
-        await service.change_plan(authed_org.id, "professional")
+        await service.change_plan(authed_org.id, "pro")
         await service.cancel_subscription(authed_org.id)
         await service.reactivate_subscription(authed_org.id)
         events = await service.get_billing_events(authed_org.id)
@@ -743,7 +743,7 @@ class TestBillingEventIdempotency:
             subscription_id=1,
             event_type="fake_checkout",
             provider="fake",
-            payload={"plan_code": "starter"},
+            payload={"plan_code": "essencial"},
             provider_event_id="evt_123",
         )
         await test_session.commit()
@@ -753,7 +753,7 @@ class TestBillingEventIdempotency:
             subscription_id=1,
             event_type="fake_checkout",
             provider="fake",
-            payload={"plan_code": "starter"},
+            payload={"plan_code": "essencial"},
             provider_event_id="evt_123",
         )
         await test_session.commit()
@@ -771,14 +771,14 @@ class TestBillingEventIdempotency:
             subscription_id=1,
             event_type="test_event",
             provider="fake",
-            payload={"plan_code": "starter", "api_key": "secret123", "token": "abc"},
+            payload={"plan_code": "essencial", "api_key": "secret123", "token": "abc"},
         )
         await test_session.commit()
         events = await service.get_billing_events(authed_org.id)
         test_event = [e for e in events if e.event_type == "test_event"][0]
         assert test_event.payload["api_key"] == "[REDACTED]"
         assert test_event.payload["token"] == "[REDACTED]"
-        assert test_event.payload["plan_code"] == "starter"
+        assert test_event.payload["plan_code"] == "essencial"
 
     @pytest.mark.asyncio
     async def test_events_are_org_scoped(self, test_session, authed_org):
@@ -894,7 +894,7 @@ class TestRBACBilling:
         headers = {**headers, "X-Organization-ID": str(authed_org.id)}
         resp = await client.post(
             "/saas-billing/subscription/change-plan",
-            json={"plan_code": "professional"},
+            json={"plan_code": "pro"},
             headers=headers,
         )
         assert resp.status_code == 403
@@ -908,7 +908,7 @@ class TestRBACBilling:
         headers = {**headers, "X-Organization-ID": str(authed_org.id)}
         resp = await client.post(
             "/saas-billing/subscription/change-plan",
-            json={"plan_code": "professional"},
+            json={"plan_code": "pro"},
             headers=headers,
         )
         assert resp.status_code == 403
@@ -952,7 +952,7 @@ class TestRBACBilling:
         headers = {**headers, "X-Organization-ID": str(authed_org.id)}
         resp = await client.post(
             "/saas-billing/fake/checkout",
-            json={"plan_code": "business"},
+            json={"plan_code": "empresas"},
             headers=headers,
         )
         assert resp.status_code == 403

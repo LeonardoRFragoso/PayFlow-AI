@@ -15,9 +15,23 @@ class BaseBillingProvider(ABC):
 
     @abstractmethod
     async def create_subscription(
-        self, plan_code: str, organization_id: int
+        self,
+        plan_code: str,
+        organization_id: int,
+        payment_method: str = "boleto",
+        customer: Optional[Dict[str, Any]] = None,
     ) -> Dict[str, Any]:
-        """Create a subscription in the billing provider."""
+        """Create a subscription in the billing provider.
+
+        Args:
+            plan_code: Local plan code (free/essencial/pro/empresas).
+            organization_id: Tenant organization id.
+            payment_method: "boleto" (direct subscription) or "credit_card"
+                (hosted checkout — raw card data never touches PayFlow).
+            customer: Real organization data for the provider customer
+                (name, email, document, phone — all optional except name).
+                Providers fall back to a technical customer when omitted.
+        """
         ...
 
     @abstractmethod

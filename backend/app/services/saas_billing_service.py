@@ -8,6 +8,8 @@ from app.models.billing import (
     SubscriptionStatus, BillingProvider,
 )
 from app.billing_providers.factory import get_billing_provider
+from app.models.organization import Organization
+from app.models.user import User
 from app.core.config import settings
 from app.core.logging import logger
 
@@ -31,13 +33,13 @@ PLAN_DEFINITIONS = [
         "allow_whatsapp_intelligence": False,
     },
     {
-        "code": "starter",
-        "name": "Starter",
-        "description": "Para pequenos negócios",
-        "price_monthly": Decimal("29.90"),
-        "max_charges_per_month": 100,
+        "code": "essencial",
+        "name": "Essencial",
+        "description": "Para quem cobra pelo WhatsApp: cobranças, número oficial e lembretes automáticos",
+        "price_monthly": Decimal("49.90"),
+        "max_charges_per_month": 150,
         "max_customers": 100,
-        "max_team_members": 2,
+        "max_team_members": 1,
         "max_message_templates": 10,
         "max_recurring_tasks": 5,
         "max_whatsapp_messages_per_month": 500,
@@ -48,13 +50,13 @@ PLAN_DEFINITIONS = [
         "allow_whatsapp_intelligence": True,
     },
     {
-        "code": "professional",
-        "name": "Professional",
-        "description": "Para profissionais e empresas em crescimento",
-        "price_monthly": Decimal("79.90"),
+        "code": "pro",
+        "name": "Pro",
+        "description": "IA completa no WhatsApp, contas a pagar com autorização e relatórios",
+        "price_monthly": Decimal("99.90"),
         "max_charges_per_month": 500,
         "max_customers": 500,
-        "max_team_members": 5,
+        "max_team_members": 3,
         "max_message_templates": 50,
         "max_recurring_tasks": 20,
         "max_whatsapp_messages_per_month": 5000,
@@ -65,11 +67,11 @@ PLAN_DEFINITIONS = [
         "allow_whatsapp_intelligence": True,
     },
     {
-        "code": "business",
-        "name": "Business",
-        "description": "Para empresas estabelecidas",
+        "code": "empresas",
+        "name": "Empresas",
+        "description": "Alto volume, multi-organização e suporte prioritário",
         "price_monthly": Decimal("199.90"),
-        "max_charges_per_month": 5000,
+        "max_charges_per_month": 2000,
         "max_customers": 5000,
         "max_team_members": 20,
         "max_message_templates": 200,
@@ -82,6 +84,12 @@ PLAN_DEFINITIONS = [
         "allow_whatsapp_intelligence": True,
     },
 ]
+
+# Maps a billing provider instance name to the persisted enum value.
+_BILLING_PROVIDER_ENUM = {
+    "fake": BillingProvider.FAKE,
+    "pagarme": BillingProvider.PAGARME,
+}
 
 
 class SaaSBillingService:
@@ -186,10 +194,49 @@ class SaaSBillingService:
         logger.info(f"Free subscription created for org {organization_id}")
         return sub
 
+    async def _build_provider_customer(self, organization_id: int) -> Dict[str, Any]:
+        """Build the billing-provider customer from the REAL organization data.
+
+        Uses the organization's own name/email/document/phone; the owner
+        user's email/phone are only fallbacks for fields the organization
+        itself does not carry.
+        """
+        result = await self.db.execute(
+            select(Organization).where(Organization.id == organization_id)
+        )
+        org = result.scalar_one_or_none()
+        if not org:
+            return {}
+
+        customer: Dict[str, Any] = {"name": org.name}
+        if org.email:
+            customer["email"] = org.email
+        if org.document:
+            customer["document"] = org.document
+        if org.phone:
+            customer["phone"] = org.phone
+
+        if not customer.get("email") or not customer.get("phone"):
+            owner = await self.db.get(User, org.owner_user_id)
+            if owner:
+                if not customer.get("email") and owner.email:
+                    customer["email"] = owner.email
+                if not customer.get("phone") and owner.phone_number:
+                    customer["phone"] = owner.phone_number
+        return customer
+
     async def create_subscription(
-        self, organization_id: int, plan_code: str
+        self, organization_id: int, plan_code: str, payment_method: str = "boleto"
     ) -> OrganizationSubscription:
-        """Create a new subscription (fake provider by default)."""
+        """Create a new subscription with the configured billing provider.
+
+        payment_method="boleto" creates the provider subscription
+        directly; "credit_card" goes through the provider's hosted
+        checkout (Pagar.me) — the provider result then carries the
+        checkout URL and status "pending" (recorded in the billing
+        event), and the provider-side subscription materializes when
+        the customer completes the checkout.
+        """
         plan = await self.get_plan_by_code(plan_code)
         if not plan:
             raise ValueError(f"Plan '{plan_code}' not found")
@@ -198,14 +245,20 @@ class SaaSBillingService:
         if existing:
             raise ValueError("Organization already has a subscription. Use change_plan instead.")
 
-        provider_result = await self.provider.create_subscription(plan_code, organization_id)
+        customer = await self._build_provider_customer(organization_id)
+        provider_result = await self.provider.create_subscription(
+            plan_code,
+            organization_id,
+            payment_method=payment_method,
+            customer=customer,
+        )
         now = datetime.now(timezone.utc)
 
         sub = OrganizationSubscription(
             organization_id=organization_id,
             plan_id=plan.id,
             status=SubscriptionStatus.ACTIVE,
-            billing_provider=BillingProvider.FAKE,
+            billing_provider=_BILLING_PROVIDER_ENUM.get(self.provider.name, BillingProvider.FAKE),
             provider_subscription_id=provider_result.get("provider_subscription_id"),
             current_period_start=now,
             current_period_end=now + timedelta(days=30),
@@ -326,6 +379,12 @@ class SaaSBillingService:
         else:
             provider_result = {"status": "active", "cancel_at_period_end": False}
 
+        # Some providers (e.g. Pagar.me) reactivate by recreating the
+        # subscription — adopt the new provider id when one is returned.
+        new_provider_id = provider_result.get("provider_subscription_id")
+        if new_provider_id:
+            sub.provider_subscription_id = new_provider_id
+
         sub.cancel_at_period_end = False
         sub.status = SubscriptionStatus.ACTIVE
         now = datetime.now(timezone.utc)
@@ -342,6 +401,178 @@ class SaaSBillingService:
 
         await self.db.commit()
         await self.db.refresh(sub)
+        return sub
+
+    async def process_billing_webhook(
+        self, provider_name: str, payload: Dict[str, Any]
+    ) -> Optional[OrganizationSubscription]:
+        """Apply a billing provider webhook to the local subscription.
+
+        Currently supports Pagar.me recurrence events:
+        - charge.paid / invoice.paid / subscription.created -> ACTIVE
+          (entitlements follow the subscribed plan)
+        - charge.payment_failed / invoice.payment_failed -> PAST_DUE
+          (grace state: data is never deleted; entitlements stay with the
+          plan until the provider cancels or the payment recovers)
+        - subscription.canceled / subscription.expired -> CANCELLED/EXPIRED
+          and downgrade to the Free plan (mirrors cancel_subscription)
+
+        Idempotent: a webhook whose provider event id was already recorded
+        is acknowledged without re-applying state transitions.
+
+        Adoption: subscriptions created by the Pagar.me hosted checkout
+        only exist provider-side once the customer completes the
+        checkout, so their subscription.created webhook references an
+        id the local record (created at checkout time with
+        provider_subscription_id NULL) does not know yet. When the
+        direct lookup misses, the checkout correlation carried by the
+        event (order_code / metadata) is used to find the pending local
+        record and adopt the provider id before applying the event.
+        Events without correlation keep the old behavior: logged and
+        ignored.
+        """
+        if provider_name != "pagarme":
+            raise ValueError(f"Billing webhooks not supported for provider '{provider_name}'")
+
+        # Parsing needs no API credentials (mirrors the Asaas __new__ pattern).
+        from app.billing_providers.pagarme_billing_provider import PagarMeBillingProvider
+        provider = PagarMeBillingProvider.__new__(PagarMeBillingProvider)
+        event = provider.parse_webhook_event(payload)
+        if not event:
+            logger.warning("Could not parse Pagar.me billing webhook payload")
+            return None
+
+        result = await self.db.execute(
+            select(OrganizationSubscription).where(
+                OrganizationSubscription.provider_subscription_id
+                == event["provider_subscription_id"]
+            )
+        )
+        sub = result.scalar_one_or_none()
+        if not sub:
+            sub = await self._adopt_provider_subscription(event)
+        if not sub:
+            logger.warning(
+                f"Billing webhook for unknown subscription: {event['provider_subscription_id']}"
+            )
+            return None
+
+        # Idempotency: skip if this provider event was already recorded.
+        if event.get("provider_event_id"):
+            existing = await self.db.execute(
+                select(BillingEvent).where(
+                    and_(
+                        BillingEvent.organization_id == sub.organization_id,
+                        BillingEvent.provider_event_id == event["provider_event_id"],
+                    )
+                )
+            )
+            if existing.scalar_one_or_none():
+                logger.info(f"Duplicate billing webhook skipped: {event['provider_event_id']}")
+                return sub
+
+        event_type = event["event_type"]
+        if event_type in ("charge.paid", "invoice.paid", "subscription.created"):
+            sub.status = SubscriptionStatus.ACTIVE
+            sub.cancel_at_period_end = False
+            for field in ("current_period_start", "current_period_end"):
+                raw_value = event.get(field)
+                if raw_value:
+                    try:
+                        setattr(sub, field, datetime.fromisoformat(str(raw_value).replace("Z", "+00:00")))
+                    except ValueError:
+                        pass
+        elif event_type in ("charge.payment_failed", "invoice.payment_failed"):
+            sub.status = SubscriptionStatus.PAST_DUE
+        elif event_type in ("subscription.canceled", "subscription.expired"):
+            sub.status = (
+                SubscriptionStatus.EXPIRED
+                if event_type == "subscription.expired"
+                else SubscriptionStatus.CANCELLED
+            )
+            sub.cancel_at_period_end = False
+            free_plan = await self.get_plan_by_code("free")
+            if free_plan:
+                sub.plan_id = free_plan.id
+        # Other event types are recorded for audit without state changes.
+
+        await self._record_event(
+            organization_id=sub.organization_id,
+            subscription_id=sub.id,
+            event_type=event_type,
+            provider="pagarme",
+            payload=event.get("raw_data") or {},
+            provider_event_id=event.get("provider_event_id"),
+        )
+
+        await self.db.commit()
+        await self.db.refresh(sub)
+        logger.info(
+            f"Billing webhook applied: org={sub.organization_id} type={event_type} status={sub.status}"
+        )
+        return sub
+
+    async def _adopt_provider_subscription(
+        self, event: Dict[str, Any]
+    ) -> Optional[OrganizationSubscription]:
+        """Adopt the provider id of a hosted-checkout subscription.
+
+        Looks up the local Pagar.me subscription of the correlated
+        organization that is still waiting for its provider id
+        (provider_subscription_id IS NULL — the state left by
+        create_subscription with payment_method="credit_card") and
+        binds the webhook's provider subscription id to it. When the
+        correlation also names a plan, it must match the local plan —
+        a mismatch means the event is not for this record and nothing
+        is adopted. Returns the adopted subscription, or None when
+        there is no safe match (no correlation, no pending record, or
+        plan mismatch), leaving the record untouched.
+        """
+        organization_id = event.get("organization_id")
+        if not organization_id:
+            return None
+
+        result = await self.db.execute(
+            select(OrganizationSubscription).where(
+                and_(
+                    OrganizationSubscription.organization_id == organization_id,
+                    OrganizationSubscription.provider_subscription_id.is_(None),
+                    OrganizationSubscription.billing_provider == BillingProvider.PAGARME,
+                )
+            )
+        )
+        sub = result.scalar_one_or_none()
+        if not sub:
+            return None
+
+        plan_code = event.get("plan_code")
+        if plan_code:
+            plan = await self.get_plan_by_id(sub.plan_id)
+            if plan and plan.code != plan_code:
+                logger.warning(
+                    "Refusing to adopt Pagar.me subscription "
+                    f"{event['provider_subscription_id']} for org {organization_id}: "
+                    f"correlated plan '{plan_code}' != local plan '{plan.code}'"
+                )
+                return None
+
+        sub.provider_subscription_id = event["provider_subscription_id"]
+        await self._record_event(
+            organization_id=sub.organization_id,
+            subscription_id=sub.id,
+            event_type="subscription_provider_id_adopted",
+            provider="pagarme",
+            payload={
+                "provider_subscription_id": event["provider_subscription_id"],
+                "order_code": event.get("order_code"),
+                "source_event_type": event.get("event_type"),
+            },
+        )
+        await self.db.flush()
+        logger.info(
+            f"Adopted Pagar.me subscription {event['provider_subscription_id']} "
+            f"for org {organization_id}"
+        )
         return sub
 
     async def fake_checkout(

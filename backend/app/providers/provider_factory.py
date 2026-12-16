@@ -13,13 +13,15 @@ def get_payment_provider(provider_name: Optional[str] = None) -> PaymentProvider
     """Return a configured PaymentProvider instance.
 
     Defaults to the fake provider unless PAYFLOW_PAYMENT_PROVIDER is set to
-    'mercado_pago' or 'asaas'. This keeps the development environment safe and
-    prevents accidental real financial operations.
+    'pagarme' (house default gateway), 'mercado_pago' or 'asaas'. This keeps
+    the development environment safe and prevents accidental real financial
+    operations.
     """
     global _PAYMENT_PROVIDER
 
     if provider_name is None:
         provider_name = settings.PAYFLOW_PAYMENT_PROVIDER.lower().strip()
+    provider_name = provider_name.replace("-", "_")
 
     if _PAYMENT_PROVIDER is not None and _PAYMENT_PROVIDER.name == provider_name:
         return _PAYMENT_PROVIDER
@@ -58,6 +60,25 @@ def get_payment_provider(provider_name: Optional[str] = None) -> PaymentProvider
         from app.providers.asaas_provider import AsaasPaymentProvider
         logger.info(f"Using Asaas payment provider (environment={settings.ASAAS_ENVIRONMENT})")
         _PAYMENT_PROVIDER = AsaasPaymentProvider()
+    elif provider_name in ("pagarme", "pagar_me"):
+        if settings.ENABLE_DEMO_MODE:
+            raise RuntimeError(
+                "Demo mode is active. Pagar.me provider cannot be used in demo mode. "
+                "Set ENABLE_DEMO_MODE=false or use PAYFLOW_PAYMENT_PROVIDER=fake."
+            )
+        if not settings.ENABLE_PAGARME_CHARGE_PROVIDER:
+            raise RuntimeError(
+                "Pagar.me charge provider is not enabled. "
+                "Set ENABLE_PAGARME_CHARGE_PROVIDER=true to use it."
+            )
+        if not settings.PAGARME_SECRET_KEY:
+            raise RuntimeError(
+                "ENABLE_PAGARME_CHARGE_PROVIDER=true but PAGARME_SECRET_KEY is not set. "
+                "Configure PAGARME_SECRET_KEY or set ENABLE_PAGARME_CHARGE_PROVIDER=false."
+            )
+        from app.providers.pagarme_provider import PagarMePaymentProvider
+        logger.info(f"Using Pagar.me payment provider (environment={settings.PAGARME_ENVIRONMENT})")
+        _PAYMENT_PROVIDER = PagarMePaymentProvider()
     elif provider_name == "fake":
         logger.info("Using fake payment provider (sandbox)")
         _PAYMENT_PROVIDER = FakePaymentProvider()

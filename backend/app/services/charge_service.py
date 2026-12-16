@@ -222,6 +222,11 @@ class ChargeService:
             from app.providers.asaas_provider import AsaasPaymentProvider
             provider = AsaasPaymentProvider.__new__(AsaasPaymentProvider)
             provider.name = "asaas"
+        elif provider_name == "pagarme":
+            # Parsing/validation do not need API credentials (mirrors Asaas).
+            from app.providers.pagarme_provider import PagarMePaymentProvider
+            provider = PagarMePaymentProvider.__new__(PagarMePaymentProvider)
+            provider.name = "pagarme"
         else:
             from app.providers.provider_factory import get_payment_provider
             provider = get_payment_provider(provider_name)
